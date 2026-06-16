@@ -200,7 +200,7 @@ function EmptyCanvasHint({ nodesCount }: { nodesCount: number }) {
         fontSize: 13,
         lineHeight: 1.8,
       }}>
-        drag a stage from the kit panel
+        drag a stage from the library
         <br />
         or press <kbd style={{
           fontFamily: 'JetBrains Mono, monospace',

@@ -118,7 +118,7 @@ export const MOCK_EDGES: Edge[] = [
 export const MOCK_PIPELINE_NAME = 'firetruck_asset'
 export const MOCK_PIPELINE_VERSION = '1.0'
 
-export const MOCK_KIT_SECTIONS = [
+export const MOCK_LIBRARY_SECTIONS = [
   {
     id: 'ue5-pipeline',
     label: 'UE5 Pipeline',

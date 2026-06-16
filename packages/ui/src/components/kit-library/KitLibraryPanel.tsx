@@ -1,6 +1,6 @@
 import { useState, useRef, useCallback, useMemo } from 'react'
 import { Search, Plus, ChevronDown, ChevronRight } from 'lucide-react'
-import { MOCK_KIT_SECTIONS } from '../../mock/pipeline'
+import { MOCK_LIBRARY_SECTIONS } from '../../mock/pipeline'
 import { useStages } from '../../api/stages'
 import type { StageInfo } from '../../api/types'
 
@@ -68,7 +68,7 @@ export function KitLibraryPanel() {
   const stages = useStages()
 
   const activeSections: KitSection[] = useMemo(
-    () => (stages.length > 0 ? stagesToSections(stages) : MOCK_KIT_SECTIONS),
+    () => (stages.length > 0 ? stagesToSections(stages) : MOCK_LIBRARY_SECTIONS),
     [stages],
   )
 
