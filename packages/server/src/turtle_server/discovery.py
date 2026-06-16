@@ -8,11 +8,13 @@ import importlib.util
 import inspect
 import sys
 from pathlib import Path
+from typing import Any, Callable
 
 from .decorators import StageMeta
 
-# Module-level registry populated at startup
-registry: dict[str, StageMeta] = {}
+# Mutated in-place so `from .discovery import registry` references stay live
+registry: dict[str, StageMeta] = {}      # fn_name → metadata
+callables: dict[str, Callable[..., Any]] = {}  # fn_name → callable
 
 
 def load_plugins(plugins_dir: Path) -> list[StageMeta]:
@@ -20,8 +22,8 @@ def load_plugins(plugins_dir: Path) -> list[StageMeta]:
     Walk plugins_dir, import each .py file, collect all _stage_meta.
     Returns deduplicated list sorted by fn_name.
     """
-    global registry
-    seen: dict[str, StageMeta] = {}
+    seen_meta: dict[str, StageMeta] = {}
+    seen_fn: dict[str, Callable[..., Any]] = {}
 
     if not plugins_dir.exists():
         return []
@@ -43,13 +45,14 @@ def load_plugins(plugins_dir: Path) -> list[StageMeta]:
 
         for _name, obj in inspect.getmembers(module):
             meta = getattr(obj, "_stage_meta", None)
-            if isinstance(meta, StageMeta):
-                if meta.fn_name not in seen:
-                    seen[meta.fn_name] = meta
+            if isinstance(meta, StageMeta) and callable(obj):
+                if meta.fn_name not in seen_meta:
+                    seen_meta[meta.fn_name] = meta
+                    seen_fn[meta.fn_name] = obj
 
-    result = sorted(seen.values(), key=lambda m: m.fn_name)
-    # Mutate in-place so that any `from .discovery import registry` references
-    # see the updated contents (rebinding would break those references).
+    result = sorted(seen_meta.values(), key=lambda m: m.fn_name)
     registry.clear()
     registry.update({m.fn_name: m for m in result})
+    callables.clear()
+    callables.update(seen_fn)
     return result

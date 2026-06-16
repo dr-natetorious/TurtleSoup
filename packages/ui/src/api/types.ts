@@ -20,10 +20,16 @@ export interface PipelineRecord {
 
 export interface RunRecord {
   id: string
-  pipeline_id: string
+  pipeline_id: string | null
   status: string
   started_at: string | null
   completed_at: string | null
+}
+
+export interface RunCreatePayload {
+  pipeline_id?: string
+  stages: string[]          // ordered fn_names from canvas topo sort
+  initial_input?: string    // JSON-encoded first-stage input
 }
 
 export interface RunEvent {

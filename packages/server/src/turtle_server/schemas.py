@@ -44,12 +44,14 @@ class PipelinePatch(BaseModel):
 
 
 class RunCreate(BaseModel):
-    pipeline_id: str
+    pipeline_id: str | None = None
+    stages: list[str] = []          # ordered stage fn_names (canvas topo sort)
+    initial_input: str | None = None  # JSON-encoded first-stage input
 
 
 class RunResponse(BaseModel):
     id: str
-    pipeline_id: str
+    pipeline_id: str | None
     status: str
     started_at: datetime | None
     completed_at: datetime | None

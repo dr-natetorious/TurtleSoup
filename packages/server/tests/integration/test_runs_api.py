@@ -18,13 +18,21 @@ async def _create_pipeline(client: AsyncClient, name: str = "test_pipeline") -> 
 
 @pytest.mark.asyncio
 async def test_create_run(client: AsyncClient):
-    pipeline_id = await _create_pipeline(client)
-    resp = await client.post("/api/runs", json={"pipeline_id": pipeline_id})
+    # Ad-hoc run with inline stages (no pipeline_id required)
+    resp = await client.post("/api/runs", json={"stages": ["to_upper", "reverse_string"]})
     assert resp.status_code == 201
     data = resp.json()
     assert "id" in data
-    assert data["pipeline_id"] == pipeline_id
     assert data["status"] in ("pending", "running")
+
+
+@pytest.mark.asyncio
+async def test_create_run_with_pipeline_id(client: AsyncClient):
+    pipeline_id = await _create_pipeline(client)
+    resp = await client.post("/api/runs", json={"pipeline_id": pipeline_id, "stages": ["to_upper"]})
+    assert resp.status_code == 201
+    data = resp.json()
+    assert data["pipeline_id"] == pipeline_id
 
 
 @pytest.mark.asyncio
@@ -59,11 +67,13 @@ async def test_run_events_stream(client: AsyncClient):
                 import json
                 event = json.loads(line[5:].strip())
                 events.append(event)
-                # Stop after first real event or terminal
-                if event.get("type") in ("pipeline_started", "pipeline_completed", "pipeline_failed"):
+                if event.get("event_type") in ("pipeline_started", "pipeline_completed", "pipeline_failed"):
                     break
             if len(events) >= 3:
                 break
 
     assert len(events) > 0
-    assert all("type" in e for e in events)
+    assert all("event_type" in e for e in events)
+
+    # Also verify run_id is present in events
+    assert all(e.get("run_id") == run_id for e in events)

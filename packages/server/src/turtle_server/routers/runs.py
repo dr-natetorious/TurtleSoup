@@ -35,10 +35,25 @@ async def start_run(
     body: RunCreate,
     db: AsyncSession = Depends(get_db),
 ) -> Run:
-    # Verify pipeline exists
-    pipeline = await db.get(Pipeline, body.pipeline_id)
-    if pipeline is None:
-        raise HTTPException(status_code=404, detail="Pipeline not found")
+    # Validate pipeline if provided
+    if body.pipeline_id is not None:
+        pipeline = await db.get(Pipeline, body.pipeline_id)
+        if pipeline is None:
+            raise HTTPException(status_code=404, detail="Pipeline not found")
+
+    # Resolve stage order: prefer explicit list from request, else full registry A-Z
+    if body.stages:
+        stage_metas = []
+        for fn_name in body.stages:
+            meta = registry.get(fn_name)
+            if meta is not None:
+                stage_metas.append(meta)
+            # unknown stage names are silently skipped (dropped nodes)
+    else:
+        stage_metas = sorted(registry.values(), key=lambda m: m.fn_name)
+
+    if not stage_metas:
+        raise HTTPException(status_code=422, detail="No valid stages to run")
 
     run_id = str(uuid.uuid4())
     now = _now()
@@ -57,8 +72,14 @@ async def start_run(
     queue: asyncio.Queue = asyncio.Queue()  # type: ignore[type-arg]
     _run_queues[run_id] = queue
 
-    # Get stages from registry (sorted)
-    stages = sorted(registry.values(), key=lambda m: m.fn_name)
+    # Parse initial input (JSON string → Python value)
+    import json as _json
+    initial_input = None
+    if body.initial_input is not None:
+        try:
+            initial_input = _json.loads(body.initial_input)
+        except Exception:
+            initial_input = body.initial_input  # treat as raw string
 
     # Launch executor as background task
     async def _run_executor() -> None:
@@ -68,12 +89,13 @@ async def start_run(
                 await executor.run(
                     pipeline_id=body.pipeline_id,
                     run_id=run_id,
-                    stages=stages,
+                    stages=stage_metas,
                     event_queue=queue,
                     db=bg_db,
+                    initial_input=initial_input,
                 )
             except Exception as exc:
-                await queue.put({"type": "pipeline_failed", "error": str(exc), "ts": _now().isoformat()})
+                await queue.put({"event_type": "pipeline_failed", "run_id": run_id, "error": str(exc), "ts": _now().isoformat()})
                 await queue.put(None)
             finally:
                 # Keep queue alive briefly then clean up
@@ -124,8 +146,8 @@ async def stream_run_events(
 
                 yield f"data: {json.dumps(event)}\n\n"
 
-                # Check if terminal event
-                if event.get("type") in ("pipeline_completed", "pipeline_failed"):
+                # Check if terminal event (use event_type key, consistent with executor)
+                if event.get("event_type") in ("pipeline_completed", "pipeline_failed"):
                     break
         else:
             # Replay from DB (run already finished)
@@ -139,7 +161,8 @@ async def stream_run_events(
                 for evt in events:
                     payload = json.loads(evt.payload)
                     data = {
-                        "type": evt.event_type,
+                        "event_type": evt.event_type,  # consistent key name
+                        "run_id": run_id,
                         "stage_id": evt.stage_id,
                         "ts": evt.ts.isoformat(),
                         **payload,

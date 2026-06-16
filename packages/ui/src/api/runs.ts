@@ -1,17 +1,17 @@
 import { useEffect } from 'react'
 import { BASE, apiFetch } from './client'
-import type { RunEvent, RunRecord } from './types'
+import type { RunCreatePayload, RunRecord } from './types'
 
-export async function startRun(pipelineId: string): Promise<RunRecord> {
+export async function startRun(payload: RunCreatePayload): Promise<RunRecord> {
   return apiFetch<RunRecord>('/api/runs', {
     method: 'POST',
-    body: JSON.stringify({ pipeline_id: pipelineId }),
+    body: JSON.stringify(payload),
   })
 }
 
 export function useRunEvents(
   runId: string | null,
-  onEvent: (e: RunEvent) => void,
+  onEvent: (e: Record<string, unknown>) => void,
 ): void {
   useEffect(() => {
     if (!runId) return
@@ -20,7 +20,7 @@ export function useRunEvents(
 
     es.onmessage = (e: MessageEvent<string>) => {
       try {
-        onEvent(JSON.parse(e.data) as RunEvent)
+        onEvent(JSON.parse(e.data) as Record<string, unknown>)
       } catch {
         // malformed event — ignore
       }

@@ -8,7 +8,6 @@ import { MOCK_NODES, MOCK_EDGES, MOCK_PIPELINE_NAME, MOCK_PIPELINE_VERSION } fro
 import { mockRun } from '../mock/runner'
 import { useCompute } from './ComputeContext'
 import { startRun, useRunEvents } from '../api/runs'
-import type { RunEvent } from '../api/types'
 
 interface PipelineContextValue {
   nodes: Node<TurtleNodeData>[]
@@ -42,6 +41,33 @@ interface PipelineContextValue {
 
 const PipelineContext = createContext<PipelineContextValue | null>(null)
 
+/** Kahn's algorithm topo sort over canvas nodes+edges → ordered fn_names */
+function topoSort(nodes: Node<TurtleNodeData>[], edges: Edge[]): string[] {
+  const adj = new Map<string, string[]>()
+  const inDeg = new Map<string, number>()
+  for (const n of nodes) { adj.set(n.id, []); inDeg.set(n.id, 0) }
+  for (const e of edges) {
+    adj.get(e.source)?.push(e.target)
+    inDeg.set(e.target, (inDeg.get(e.target) ?? 0) + 1)
+  }
+  const queue = nodes.filter(n => (inDeg.get(n.id) ?? 0) === 0).map(n => n.id)
+  const order: string[] = []
+  while (queue.length) {
+    const id = queue.shift()!
+    order.push(id)
+    for (const next of (adj.get(id) ?? [])) {
+      const d = (inDeg.get(next) ?? 0) - 1
+      inDeg.set(next, d)
+      if (d === 0) queue.push(next)
+    }
+  }
+  return order
+    .map(id => nodes.find(n => n.id === id))
+    .filter((n): n is Node<TurtleNodeData> => n != null && n.data.kind === 'stage')
+    .map(n => (n.data as { fnName: string }).fnName)
+    .filter(Boolean)
+}
+
 export function PipelineProvider({ children }: { children: ReactNode }) {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node<TurtleNodeData>>(MOCK_NODES)
   const [edges, setEdges, onEdgesChange] = useEdgesState(MOCK_EDGES)
@@ -56,8 +82,6 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
   const [queueDepth, setQueueDepth] = useState(0)
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [navigationStack] = useState<PipelineLevel[]>([])
-
-  // Active run ID for SSE streaming
   const [activeRunId, setActiveRunId] = useState<string | null>(null)
 
   const abortRef = useRef<AbortController | null>(null)
@@ -69,9 +93,7 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const getEdgesFromNode = useCallback(
-    (nodeId: string): string[] => {
-      return edges.filter(e => e.source === nodeId).map(e => e.id)
-    },
+    (nodeId: string): string[] => edges.filter(e => e.source === nodeId).map(e => e.id),
     [edges],
   )
 
@@ -85,10 +107,7 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
 
   const stopElapsedTimer = useCallback((nodeId: string) => {
     const timer = timerRefs.current.get(nodeId)
-    if (timer) {
-      clearInterval(timer)
-      timerRefs.current.delete(nodeId)
-    }
+    if (timer) { clearInterval(timer); timerRefs.current.delete(nodeId) }
   }, [])
 
   const applyEvent = useCallback(
@@ -103,8 +122,8 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
           })
           setActiveJob(event.compute as Parameters<typeof setActiveJob>[0], event.node_id)
           startElapsedTimer(event.node_id)
+          addLog(`▶ ${event.node_id} started`, 'info')
           break
-
         case 'stage_completed':
           setNodeStates(p => ({ ...p, [event.node_id]: 'completed' }))
           setNodeDurations(p => ({ ...p, [event.node_id]: event.duration_s }))
@@ -114,8 +133,8 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
             return next
           })
           stopElapsedTimer(event.node_id)
+          addLog(`✓ ${event.node_id} (${event.duration_s.toFixed(2)}s)`, 'info')
           break
-
         case 'stage_failed':
           setNodeStates(p => ({ ...p, [event.node_id]: 'failed' }))
           setNodeErrors(p => ({ ...p, [event.node_id]: event.error }))
@@ -125,24 +144,29 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
             return next
           })
           stopElapsedTimer(event.node_id)
+          addLog(`✕ ${event.node_id}: ${event.error}`, 'error')
           break
-
+        case 'stage_progress':
+          addLog(event.message, 'info')
+          break
         case 'pipeline_completed':
         case 'pipeline_failed':
           setIsRunning(false)
           setActiveRunId(null)
-          Object.values(timerRefs.current).forEach(clearInterval)
+          timerRefs.current.forEach(clearInterval)
           timerRefs.current.clear()
+          if (event.type === 'pipeline_completed') {
+            addLog(`Pipeline completed in ${(event as { duration_s: number }).duration_s?.toFixed(2) ?? '?'}s`, 'info')
+          } else {
+            addLog(`Pipeline failed`, 'error')
+          }
           break
-
         case 'vram_update':
           updateVram(event.compute as Parameters<typeof updateVram>[0], event.used_gb, event.total_gb)
           break
-
         case 'log_line':
           addLog(event.text, event.level)
           break
-
         case 'queue_update':
           setQueueDepth(event.depth)
           break
@@ -151,68 +175,72 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
     [getEdgesFromNode, startElapsedTimer, stopElapsedTimer, updateVram, addLog, setActiveJob],
   )
 
-  // Convert raw SSE RunEvent to PipelineEvent and apply it
+  // SSE event handler — server sends flat dicts with event_type at top level
   const handleRunEvent = useCallback(
-    (rawEvent: RunEvent) => {
-      const type = rawEvent.event_type
-      const payload = rawEvent.payload
-      const stageId = rawEvent.stage_id ?? ''
+    (raw: Record<string, unknown>) => {
+      const type = raw['event_type'] as string | undefined
+      const stageId = (raw['stage_id'] as string | null) ?? ''
+      const runId = (raw['run_id'] as string) ?? ''
 
-      let pipelineEvent: PipelineEvent | null = null
+      if (!type) return
 
+      let event: PipelineEvent | null = null
       if (type === 'pipeline_started') {
-        pipelineEvent = { type: 'pipeline_started', run_id: rawEvent.run_id }
+        event = { type: 'pipeline_started', run_id: runId }
       } else if (type === 'stage_started') {
-        pipelineEvent = {
+        event = {
           type: 'stage_started',
           node_id: stageId,
-          compute: (payload['compute'] as string) ?? 'cpu',
-          started_at: rawEvent.ts,
+          compute: (raw['compute'] as string) ?? 'cpu',
+          started_at: (raw['ts'] as string) ?? '',
         }
       } else if (type === 'stage_progress') {
-        pipelineEvent = {
+        event = {
           type: 'stage_progress',
           node_id: stageId,
-          message: (payload['message'] as string) ?? '',
-          elapsed_s: (payload['elapsed_s'] as number) ?? 0,
+          message: (raw['message'] as string) ?? '',
+          elapsed_s: (raw['elapsed_s'] as number) ?? 0,
         }
       } else if (type === 'stage_completed') {
-        pipelineEvent = {
+        event = {
           type: 'stage_completed',
           node_id: stageId,
-          duration_s: (payload['duration_s'] as number) ?? 0,
-          output_type: (payload['output_type'] as string) ?? '',
+          duration_s: (raw['duration_s'] as number) ?? 0,
+          output_type: (raw['output_type'] as string) ?? '',
+        }
+        if (raw['output_preview']) {
+          addLog(`  → ${raw['output_preview']}`, 'info')
         }
       } else if (type === 'stage_failed') {
-        pipelineEvent = {
+        event = {
           type: 'stage_failed',
           node_id: stageId,
-          error: (payload['error'] as string) ?? 'unknown error',
-          duration_s: (payload['duration_s'] as number) ?? 0,
+          error: (raw['error'] as string) ?? 'unknown error',
+          duration_s: (raw['duration_s'] as number) ?? 0,
         }
       } else if (type === 'pipeline_completed') {
-        pipelineEvent = {
+        event = {
           type: 'pipeline_completed',
-          run_id: rawEvent.run_id,
-          duration_s: (payload['duration_s'] as number) ?? 0,
+          run_id: runId,
+          duration_s: (raw['duration_s'] as number) ?? 0,
+        }
+        if (raw['final_output']) {
+          addLog(`Final output: ${raw['final_output']}`, 'info')
         }
       } else if (type === 'pipeline_failed') {
-        pipelineEvent = {
+        event = {
           type: 'pipeline_failed',
-          run_id: rawEvent.run_id,
-          error: (payload['error'] as string) ?? 'unknown error',
+          run_id: runId,
+          error: (raw['error'] as string) ?? 'unknown error',
         }
       }
 
-      if (pipelineEvent) {
-        applyEvent(pipelineEvent)
-      }
+      if (event) applyEvent(event)
     },
-    [applyEvent],
+    [applyEvent, addLog],
   )
 
-  // Wire SSE stream for active run
-  useRunEvents(activeRunId, handleRunEvent)
+  useRunEvents(activeRunId, handleRunEvent as Parameters<typeof useRunEvents>[1])
 
   const runPipeline = useCallback(async () => {
     if (isRunning) return
@@ -225,16 +253,16 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
     setRunningEdges(new Set())
     setLogs([])
 
-    // Try real server first
+    const orderedStages = topoSort(nodes, edges)
+
+    // Try real server
     try {
-      // Use a placeholder pipeline_id — real usage would come from a selected pipeline
-      const PLACEHOLDER_PIPELINE_ID = 'mock-pipeline'
-      const run = await startRun(PLACEHOLDER_PIPELINE_ID)
+      const run = await startRun({ stages: orderedStages })
       setActiveRunId(run.id)
-      // SSE streaming handled by useRunEvents above
+      addLog(`Run ${run.id.slice(0, 8)} started — ${orderedStages.length} stage(s)`, 'info')
       return
-    } catch {
-      // Server unavailable — fall back to mock runner
+    } catch (err) {
+      addLog(`Server unavailable (${String(err)}), using mock runner`, 'warn')
       setActiveRunId(null)
     }
 
@@ -243,13 +271,13 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
     for await (const event of mockRun(nodes, abortRef.current.signal)) {
       applyEvent(event)
     }
-  }, [isRunning, nodes, applyEvent])
+  }, [isRunning, nodes, edges, applyEvent, addLog])
 
   const stopPipeline = useCallback(() => {
     abortRef.current?.abort()
     setIsRunning(false)
     setActiveRunId(null)
-    Object.values(timerRefs.current).forEach(clearInterval)
+    timerRefs.current.forEach(clearInterval)
     timerRefs.current.clear()
     addLog('Pipeline stopped', 'warn')
   }, [addLog])
@@ -265,32 +293,16 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
   }, [])
 
   return (
-    <PipelineContext.Provider
-      value={{
-        nodes,
-        edges,
-        setNodes,
-        setEdges,
-        onNodesChange,
-        onEdgesChange,
-        nodeStates,
-        nodeElapsed,
-        nodeDurations,
-        nodeErrors,
-        runningEdges,
-        isRunning,
-        logs,
-        queueDepth,
-        pipelineName: MOCK_PIPELINE_NAME,
-        pipelineVersion: MOCK_PIPELINE_VERSION,
-        navigationStack,
-        selectedNodeId,
-        setSelectedNodeId,
-        runPipeline,
-        stopPipeline,
-        resetRun,
-      }}
-    >
+    <PipelineContext.Provider value={{
+      nodes, edges, setNodes, setEdges, onNodesChange, onEdgesChange,
+      nodeStates, nodeElapsed, nodeDurations, nodeErrors, runningEdges,
+      isRunning, logs, queueDepth,
+      pipelineName: MOCK_PIPELINE_NAME,
+      pipelineVersion: MOCK_PIPELINE_VERSION,
+      navigationStack,
+      selectedNodeId, setSelectedNodeId,
+      runPipeline, stopPipeline, resetRun,
+    }}>
       {children}
     </PipelineContext.Provider>
   )

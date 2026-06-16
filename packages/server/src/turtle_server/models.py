@@ -28,12 +28,12 @@ class Run(Base):
     __tablename__ = "runs"
 
     id: Mapped[str] = mapped_column(primary_key=True)
-    pipeline_id: Mapped[str] = mapped_column(ForeignKey("pipelines.id"))
+    pipeline_id: Mapped[str | None] = mapped_column(ForeignKey("pipelines.id"), nullable=True)
     status: Mapped[str] = mapped_column(default="pending")  # pending | running | completed | failed
     started_at: Mapped[datetime | None] = mapped_column(default=None)
     completed_at: Mapped[datetime | None] = mapped_column(default=None)
 
-    pipeline: Mapped["Pipeline"] = relationship("Pipeline", back_populates="runs")
+    pipeline: Mapped["Pipeline | None"] = relationship("Pipeline", back_populates="runs")
     events: Mapped[list["RunEvent"]] = relationship("RunEvent", back_populates="run")
 
 

@@ -132,3 +132,27 @@ def pipeline(fn: Callable) -> Callable:
     """Mark a function as a pipeline entry point."""
     fn._is_pipeline = True  # type: ignore[attr-defined]
     return fn
+
+
+def pipeline_ref(name: str, version: str = "latest") -> Callable:
+    """Reference an external pipeline as a stage."""
+    def decorator(fn: Callable) -> _StageRef:
+        annotations = getattr(fn, "__annotations__", {})
+        params = [k for k in annotations if k != "return"]
+        input_type = _type_name(annotations.get(params[0])) if params else "Any"
+        output_type = _type_name(annotations.get("return"))
+        meta = StageMeta(
+            compute="pipeline_ref",
+            compute_target=f"{name}@{version}",
+            retry=0,
+            timeout_s=3600,
+            input_type=input_type,
+            output_type=output_type,
+            fn_name=fn.__name__,
+        )
+        ref = _StageRef(fn, meta)
+        ref._stage_meta = meta
+        ref._pipeline_ref_name = name  # type: ignore[attr-defined]
+        ref._pipeline_ref_version = version  # type: ignore[attr-defined]
+        return ref
+    return decorator
