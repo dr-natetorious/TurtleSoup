@@ -1,55 +1,116 @@
-import { useState, useRef, useCallback } from 'react'
+import { useState, useRef, useCallback, useMemo } from 'react'
 import { Search, Plus, ChevronDown, ChevronRight } from 'lucide-react'
 import { MOCK_KIT_SECTIONS } from '../../mock/pipeline'
+import { useStages } from '../../api/stages'
+import type { StageInfo } from '../../api/types'
 
 const MIN_WIDTH = 160
 const MAX_WIDTH = 380
 const DEFAULT_WIDTH = 220
 
+interface KitItem {
+  id: string
+  label: string
+  kind: 'stage' | 'pipeline_ref'
+  compute?: string
+}
+
+interface KitSection {
+  id: string
+  label: string
+  defaultOpen: boolean
+  items: KitItem[]
+}
+
 interface KitSectionState {
   [id: string]: boolean
+}
+
+const COMPUTE_GROUP_LABELS: Record<string, string> = {
+  gpu: 'GPU Compute',
+  mcp: 'MCP Servers',
+  agent: 'Agents',
+  llm: 'LLM',
+  cpu: 'Shared',
+  approve: 'Approvals',
+}
+
+function stagesToSections(stages: StageInfo[]): KitSection[] {
+  const groups: Map<string, StageInfo[]> = new Map()
+  for (const stage of stages) {
+    const key = stage.compute
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key)!.push(stage)
+  }
+
+  const sections: KitSection[] = []
+  for (const [compute, group] of groups) {
+    sections.push({
+      id: `api-${compute}`,
+      label: COMPUTE_GROUP_LABELS[compute] ?? compute,
+      defaultOpen: compute === 'gpu' || compute === 'mcp',
+      items: group.map(s => ({
+        id: s.fn_name,
+        label: s.fn_name,
+        kind: 'stage' as const,
+        compute: s.compute_target,
+      })),
+    })
+  }
+  return sections
 }
 
 export function KitLibraryPanel() {
   const [width, setWidth] = useState(DEFAULT_WIDTH)
   const [collapsed, setCollapsed] = useState(false)
   const [search, setSearch] = useState('')
-  const [sections, setSections] = useState<KitSectionState>(
-    Object.fromEntries(MOCK_KIT_SECTIONS.map(s => [s.id, s.defaultOpen]))
+
+  const stages = useStages()
+
+  const activeSections: KitSection[] = useMemo(
+    () => (stages.length > 0 ? stagesToSections(stages) : MOCK_KIT_SECTIONS),
+    [stages],
+  )
+
+  const [sections, setSections] = useState<KitSectionState>(() =>
+    Object.fromEntries(activeSections.map(s => [s.id, s.defaultOpen])),
   )
 
   const dragRef = useRef<{ startX: number; startW: number } | null>(null)
 
-  const onDragStart = useCallback((e: React.MouseEvent) => {
-    e.preventDefault()
-    dragRef.current = { startX: e.clientX, startW: width }
+  const onDragStart = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault()
+      dragRef.current = { startX: e.clientX, startW: width }
 
-    const onMove = (ev: MouseEvent) => {
-      if (!dragRef.current) return
-      const delta = ev.clientX - dragRef.current.startX
-      const next = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, dragRef.current.startW + delta))
-      setWidth(next)
-      if (next <= MIN_WIDTH + 20) setCollapsed(true)
-      else setCollapsed(false)
-    }
-    const onUp = () => {
-      dragRef.current = null
-      document.removeEventListener('mousemove', onMove)
-      document.removeEventListener('mouseup', onUp)
-    }
-    document.addEventListener('mousemove', onMove)
-    document.addEventListener('mouseup', onUp)
-  }, [width])
+      const onMove = (ev: MouseEvent) => {
+        if (!dragRef.current) return
+        const delta = ev.clientX - dragRef.current.startX
+        const next = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, dragRef.current.startW + delta))
+        setWidth(next)
+        if (next <= MIN_WIDTH + 20) setCollapsed(true)
+        else setCollapsed(false)
+      }
+      const onUp = () => {
+        dragRef.current = null
+        document.removeEventListener('mousemove', onMove)
+        document.removeEventListener('mouseup', onUp)
+      }
+      document.addEventListener('mousemove', onMove)
+      document.addEventListener('mouseup', onUp)
+    },
+    [width],
+  )
 
   const toggleSection = (id: string) => setSections(p => ({ ...p, [id]: !p[id] }))
 
   const query = search.toLowerCase()
-  const filteredSections = MOCK_KIT_SECTIONS.map(section => ({
-    ...section,
-    items: query
-      ? section.items.filter(item => item.label.includes(query))
-      : section.items,
-  })).filter(s => !query || s.items.length > 0)
+  const filteredSections = activeSections
+    .map(section => ({
+      ...section,
+      items: query ? section.items.filter(item => item.label.includes(query)) : section.items,
+    }))
+    .filter(s => !query || s.items.length > 0)
 
   return (
     <aside
@@ -130,10 +191,11 @@ export function KitLibraryPanel() {
                   aria-expanded={sections[section.id]}
                 >
                   <span>{section.label}</span>
-                  {sections[section.id]
-                    ? <ChevronDown size={9} style={{ color: 'var(--text-tertiary)' }} />
-                    : <ChevronRight size={9} style={{ color: 'var(--text-tertiary)' }} />
-                  }
+                  {sections[section.id] ? (
+                    <ChevronDown size={9} style={{ color: 'var(--text-tertiary)' }} />
+                  ) : (
+                    <ChevronRight size={9} style={{ color: 'var(--text-tertiary)' }} />
+                  )}
                 </button>
 
                 {sections[section.id] && (
@@ -181,9 +243,12 @@ type KitItemProps = {
 }
 
 function KitItem({ item }: KitItemProps) {
-  const dotColor = item.kind === 'pipeline_ref' ? 'var(--accent-purple)'
-                 : item.compute?.startsWith('local') ? 'var(--accent-blue)'
-                 : 'var(--accent-teal)'
+  const dotColor =
+    item.kind === 'pipeline_ref'
+      ? 'var(--accent-purple)'
+      : item.compute?.startsWith('local')
+        ? 'var(--accent-blue)'
+        : 'var(--accent-teal)'
 
   return (
     <li>
@@ -219,8 +284,13 @@ function KitItem({ item }: KitItemProps) {
         role="button"
         aria-label={`drag ${item.label} kit item`}
       >
-        <span style={{ width: 5, height: 5, borderRadius: 1, background: dotColor, flexShrink: 0 }} aria-hidden="true" />
-        <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11 }}>{item.label}</span>
+        <span
+          style={{ width: 5, height: 5, borderRadius: 1, background: dotColor, flexShrink: 0 }}
+          aria-hidden="true"
+        />
+        <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: 11 }}>
+          {item.label}
+        </span>
       </div>
     </li>
   )
