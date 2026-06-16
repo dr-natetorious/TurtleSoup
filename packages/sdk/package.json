@@ -1,0 +1,11 @@
+{
+  "name": "@turtle/sdk",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "echo 'SDK — no dev server. Use: python -m turtle_sdk'",
+    "build": "ruff check src && pyright src",
+    "test": "pytest tests/ -v",
+    "test:unit": "pytest tests/unit/ -v"
+  }
+}

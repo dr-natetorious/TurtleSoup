@@ -1,0 +1,575 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ─── Design tokens ──────────────────────────────────────────────────────── */
+
+:root {
+  --bg-base:        #080A0E;
+  --bg-surface:     #12141A;
+  --bg-elevated:    #1C1F26;
+  --bg-overlay:     #22252E;
+
+  --border-subtle:  rgba(255,255,255,0.06);
+  --border-default: rgba(255,255,255,0.12);
+  --border-focus:   #5B6BD8;
+
+  --text-primary:   #E8E9EC;
+  --text-secondary: #8B8F9A;
+  --text-tertiary:  #4A4E5A;
+
+  --accent-blue:    #5B6BD8;
+  --accent-teal:    #2DB896;
+  --accent-amber:   #E8A030;
+  --accent-coral:   #E05050;
+  --accent-purple:  #9B6DD8;
+  --accent-gray:    #5A6070;
+
+  --vram-ok:        #2DB896;
+  --vram-warn:      #E8A030;
+  --vram-crit:      #E05050;
+
+  --compute-local:  #5B6BD8;
+  --compute-cloud:  #2DB896;
+  --compute-cpu:    #5A6070;
+
+  /* Edge colors by data type */
+  --edge-mesh:      #2DB896;
+  --edge-image:     #E8A030;
+  --edge-text:      #5B6BD8;
+  --edge-audio:     #9B6DD8;
+  --edge-default:   rgba(255,255,255,0.2);
+}
+
+/* ─── Base reset ─────────────────────────────────────────────────────────── */
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+
+body {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--text-primary);
+  background: var(--bg-base);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* ─── Scrollbars ─────────────────────────────────────────────────────────── */
+
+::-webkit-scrollbar {
+  width: 3px;
+  height: 3px;
+}
+::-webkit-scrollbar-track  { background: transparent; }
+::-webkit-scrollbar-thumb  { background: rgba(255,255,255,0.12); border-radius: 2px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.2); }
+
+/* ─── App shell ──────────────────────────────────────────────────────────── */
+
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--bg-base);
+  overflow: hidden;
+}
+
+.main-layout {
+  display: flex;
+  flex: 1;
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* ─── Keyframes ──────────────────────────────────────────────────────────── */
+
+@keyframes node-spring {
+  0%   { transform: scale(0.6); opacity: 0; }
+  60%  { transform: scale(1.06); opacity: 1; }
+  80%  { transform: scale(0.97); }
+  100% { transform: scale(1); }
+}
+
+@keyframes node-glow-breathe {
+  0%, 100% {
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.13),
+      inset 1px 0 0 rgba(255,255,255,0.06),
+      0 0 0 1px rgba(91,107,216,0.25),
+      0 0 20px 6px rgba(91,107,216,0.18);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.13),
+      inset 1px 0 0 rgba(255,255,255,0.06),
+      0 0 0 1px rgba(91,107,216,0.45),
+      0 0 40px 12px rgba(91,107,216,0.35);
+  }
+}
+
+@keyframes node-glow-breathe-teal {
+  0%, 100% {
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.13),
+      inset 1px 0 0 rgba(255,255,255,0.06),
+      0 0 0 1px rgba(45,184,150,0.25),
+      0 0 20px 6px rgba(45,184,150,0.18);
+  }
+  50% {
+    box-shadow:
+      inset 0 1px 0 rgba(255,255,255,0.13),
+      inset 1px 0 0 rgba(255,255,255,0.06),
+      0 0 0 1px rgba(45,184,150,0.45),
+      0 0 40px 12px rgba(45,184,150,0.35);
+  }
+}
+
+@keyframes node-shake {
+  0%   { transform: translateX(0); }
+  15%  { transform: translateX(-6px); }
+  30%  { transform: translateX(5px); }
+  45%  { transform: translateX(-4px); }
+  60%  { transform: translateX(3px); }
+  75%  { transform: translateX(-2px); }
+  100% { transform: translateX(0); }
+}
+
+@keyframes checkmark-fade {
+  from { opacity: 0; transform: scale(0.5); }
+  to   { opacity: 1; transform: scale(1); }
+}
+
+@keyframes edge-flow {
+  from { stroke-dashoffset: 20; }
+  to   { stroke-dashoffset: 0; }
+}
+
+@keyframes edge-pulse-glow {
+  0%, 100% { filter: drop-shadow(0 0 3px var(--edge-glow-color, rgba(91,107,216,0.6))); }
+  50%       { filter: drop-shadow(0 0 7px var(--edge-glow-color, rgba(91,107,216,0.9))); }
+}
+
+@keyframes edge-draw {
+  from { stroke-dashoffset: var(--path-length); }
+  to   { stroke-dashoffset: 0; }
+}
+
+@keyframes particle-burst {
+  0%   { transform: translate(0, 0) scale(1); opacity: 1; }
+  100% { transform: translate(var(--px, 20px), var(--py, -20px)) scale(0); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0ms !important;
+    transition-duration: 0ms !important;
+  }
+}
+
+/* ─── Turtle node ─────────────────────────────────────────────────────────── */
+
+.turtle-node {
+  position: relative;
+  background: linear-gradient(180deg, #242832 0%, #141720 100%);
+  border: 1px solid rgba(255,255,255,0.11);
+  border-radius: 8px;
+  min-width: 148px;
+  max-width: 240px;
+  cursor: default;
+  user-select: none;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.18),
+    inset 1px 0 0 rgba(255,255,255,0.08),
+    0 2px 8px rgba(0,0,0,0.4);
+  transition:
+    border-color 150ms ease,
+    box-shadow   150ms ease;
+}
+
+/* Left accent strip */
+.turtle-node::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2.5px;
+  border-radius: 0 2px 2px 0;
+  background: var(--node-accent, var(--accent-blue));
+  z-index: 1;
+  pointer-events: none;
+}
+
+.turtle-node:hover {
+  border-color: rgba(255,255,255,0.2);
+  background: linear-gradient(180deg, #2A2E3A 0%, #181B24 100%);
+}
+
+.turtle-node.node-selected {
+  border-color: rgba(91,107,216,0.6);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.13),
+    inset 1px 0 0 rgba(255,255,255,0.06),
+    0 0 0 2px rgba(91,107,216,0.2),
+    0 0 20px 4px rgba(91,107,216,0.12);
+}
+
+.turtle-node.node-running {
+  border-color: rgba(91,107,216,0.5);
+  animation: node-glow-breathe 2s ease-in-out infinite;
+}
+
+.turtle-node.node-running.accent-teal {
+  border-color: rgba(45,184,150,0.5);
+  animation: node-glow-breathe-teal 2s ease-in-out infinite;
+}
+
+.turtle-node.node-completed {
+  border-color: rgba(255,255,255,0.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.13),
+    inset 1px 0 0 rgba(255,255,255,0.06);
+}
+
+.turtle-node.node-failed {
+  border-color: rgba(224,80,80,0.5);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,0.13),
+    inset 1px 0 0 rgba(255,255,255,0.06),
+    0 0 0 1px rgba(224,80,80,0.2),
+    0 0 16px 4px rgba(224,80,80,0.15);
+}
+
+.turtle-node.node-shake {
+  animation: node-shake 400ms ease-out;
+}
+
+.turtle-node.node-mounting {
+  animation: node-spring 220ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+/* ─── Node internals ─────────────────────────────────────────────────────── */
+
+.node-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px 7px 14px;
+  min-height: 36px;
+}
+
+.node-title {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  letter-spacing: -0.01em;
+}
+
+.node-badge {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: rgba(255,255,255,0.05);
+  color: var(--text-secondary);
+  border: 0.5px solid rgba(255,255,255,0.08);
+  white-space: nowrap;
+}
+
+.node-badge.badge-local  { color: var(--accent-blue);   border-color: rgba(91,107,216,0.25); }
+.node-badge.badge-cloud  { color: var(--accent-teal);   border-color: rgba(45,184,150,0.25); }
+.node-badge.badge-agent  { color: var(--accent-purple); border-color: rgba(155,109,216,0.25); }
+.node-badge.badge-mcp    { color: var(--accent-amber);  border-color: rgba(232,160,48,0.25); }
+.node-badge.badge-cpu    { color: var(--accent-gray); }
+.node-badge.badge-purple { color: var(--accent-purple); border-color: rgba(155,109,216,0.25); }
+
+.node-divider {
+  height: 1px;
+  background: rgba(255,255,255,0.07);
+  margin: 0;
+}
+
+.node-body {
+  padding: 5px 10px 7px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.node-io {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: 'JetBrains Mono', monospace;
+}
+
+.node-runtime {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.node-checkmark {
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  width: 14px;
+  height: 14px;
+  color: var(--accent-teal);
+  animation: checkmark-fade 200ms ease 100ms both;
+}
+
+.node-error-badge {
+  padding: 3px 10px 5px 14px;
+  font-size: 10px;
+  color: var(--accent-coral);
+}
+
+/* ─── Pipeline ref node ──────────────────────────────────────────────────── */
+
+.pipeline-ref-node {
+  --node-accent: var(--accent-purple);
+}
+
+.pipeline-ref-node.node-running {
+  border-color: rgba(155,109,216,0.5);
+  animation: node-glow-breathe 2s ease-in-out infinite;
+  --glow-r: 155; --glow-g: 109; --glow-b: 216;
+}
+
+.pipeline-ref-node .node-namespace {
+  font-size: 10px;
+  color: var(--text-tertiary);
+  padding: 4px 10px 0 14px;
+}
+
+.pipeline-ref-node .node-expand-hint {
+  font-size: 10px;
+  color: var(--text-tertiary);
+  padding: 0 10px 6px 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pipeline-ref-node .node-expand-hint .hint-stages {
+  color: var(--accent-purple);
+}
+
+/* ─── React Flow overrides ───────────────────────────────────────────────── */
+
+.react-flow {
+  background: var(--bg-base);
+}
+
+.react-flow__background {
+  background: var(--bg-base);
+}
+
+.react-flow__handle {
+  width: 8px;
+  height: 8px;
+  background: #1C1F26;
+  border: 1.5px solid rgba(255,255,255,0.2);
+  border-radius: 50%;
+  transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
+}
+
+.react-flow__handle:hover,
+.react-flow__handle-connecting {
+  border-color: var(--accent-blue);
+  background: rgba(91,107,216,0.3);
+  box-shadow: 0 0 8px 2px rgba(91,107,216,0.5);
+}
+
+.react-flow__edge-path {
+  stroke: var(--edge-default);
+  stroke-width: 1.5;
+}
+
+.react-flow__minimap {
+  background: var(--bg-surface) !important;
+  border: 0.5px solid rgba(255,255,255,0.08);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.react-flow__minimap-mask {
+  fill: rgba(8, 10, 14, 0.6);
+}
+
+.react-flow__controls {
+  background: var(--bg-surface);
+  border: 0.5px solid rgba(255,255,255,0.08) !important;
+  border-radius: 6px;
+  overflow: hidden;
+  box-shadow: none !important;
+}
+
+.react-flow__controls-button {
+  background: var(--bg-surface) !important;
+  border: none !important;
+  border-bottom: 0.5px solid rgba(255,255,255,0.06) !important;
+  color: var(--text-secondary) !important;
+  fill: var(--text-secondary) !important;
+  padding: 7px !important;
+}
+
+.react-flow__controls-button:hover {
+  background: var(--bg-elevated) !important;
+  color: var(--text-primary) !important;
+  fill: var(--text-primary) !important;
+}
+
+.react-flow__controls-button:last-child {
+  border-bottom: none !important;
+}
+
+.react-flow__selection {
+  background: rgba(91, 107, 216, 0.06);
+  border: 1px solid rgba(91,107,216,0.4);
+}
+
+.react-flow__nodesselectionrect {
+  background: rgba(91, 107, 216, 0.06);
+  border: 1px solid rgba(91,107,216,0.4);
+}
+
+/* ─── Panel base ─────────────────────────────────────────────────────────── */
+
+.panel {
+  background: rgba(10,12,16,0.95);
+  border-color: rgba(255,255,255,0.06);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  flex-shrink: 0;
+  backdrop-filter: blur(8px);
+}
+
+.panel-section-header {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  padding: 10px 12px 4px;
+}
+
+/* ─── VRAM gauge ─────────────────────────────────────────────────────────── */
+
+.vram-bar {
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255,255,255,0.07);
+  overflow: hidden;
+}
+
+.vram-bar-fill {
+  height: 100%;
+  border-radius: 2px;
+  transition: width 600ms ease, background-color 600ms ease;
+}
+
+/* ─── Inputs / form controls ─────────────────────────────────────────────── */
+
+.turtle-input {
+  width: 100%;
+  background: rgba(255,255,255,0.04);
+  border: 0.5px solid rgba(255,255,255,0.1);
+  border-radius: 4px;
+  color: var(--text-primary);
+  font-family: 'Inter', sans-serif;
+  font-size: 12px;
+  padding: 5px 8px;
+  outline: none;
+  transition: border-color 100ms ease;
+}
+
+.turtle-input:focus {
+  border-color: var(--accent-blue);
+  background: rgba(91,107,216,0.06);
+}
+
+.turtle-select {
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%234A4E5A'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  padding-right: 24px;
+  cursor: pointer;
+}
+
+/* ─── Status dot glow ────────────────────────────────────────────────────── */
+
+.status-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  transition: box-shadow 300ms ease;
+}
+
+.status-dot.online {
+  background: var(--accent-teal);
+  box-shadow: 0 0 6px 2px rgba(45,184,150,0.5);
+}
+
+.status-dot.offline {
+  background: var(--text-tertiary);
+}
+
+/* ─── Toast ──────────────────────────────────────────────────────────────── */
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes toast-out {
+  from { opacity: 1; transform: translateY(0); }
+  to   { opacity: 0; transform: translateY(8px); }
+}
+
+.toast {
+  animation: toast-in 150ms ease forwards;
+  background: rgba(22,25,32,0.96);
+  border: 0.5px solid rgba(255,255,255,0.1);
+  border-radius: 6px;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.08);
+  pointer-events: auto;
+  backdrop-filter: blur(12px);
+}
+
+.toast.dismissing {
+  animation: toast-out 150ms ease forwards;
+}

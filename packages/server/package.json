@@ -1,0 +1,12 @@
+{
+  "name": "@turtle/server",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "uvicorn turtle_server.main:app --reload --port 8090",
+    "build": "ruff check src && pyright src",
+    "test": "pytest tests/ -v",
+    "test:unit": "pytest tests/unit/ -v",
+    "test:integration": "pytest tests/integration/ -v"
+  }
+}
