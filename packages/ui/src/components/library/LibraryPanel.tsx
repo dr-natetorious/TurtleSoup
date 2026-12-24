@@ -2,7 +2,10 @@ import { useState, useRef, useCallback, useMemo, useEffect } from 'react'
 import { Search, Plus, ChevronDown, ChevronRight } from 'lucide-react'
 import { MOCK_LIBRARY_SECTIONS } from '../../mock/pipeline'
 import { useStages } from '../../api/stages'
+import { listPipelines } from '../../api/pipelines'
+import { usePipeline } from '../../context/PipelineContext'
 import type { StageInfo } from '../../api/types'
+import type { PipelineRecord } from '../../api/types'
 
 const MIN_WIDTH = 160
 const MAX_WIDTH = 380
@@ -64,8 +67,15 @@ export function LibraryPanel() {
   const [width, setWidth] = useState(DEFAULT_WIDTH)
   const [collapsed, setCollapsed] = useState(false)
   const [search, setSearch] = useState('')
+  const [pipelines, setPipelines] = useState<PipelineRecord[]>([])
+  const [showPipelineList, setShowPipelineList] = useState(false)
 
   const stages = useStages()
+  const { createNewPipeline, loadPipeline, pipelineId, pipelineName } = usePipeline()
+
+  useEffect(() => {
+    listPipelines().then(setPipelines).catch(() => {})
+  }, [pipelineId])
 
   const activeSections: LibrarySection[] = useMemo(
     () => (stages.length > 0 ? stagesToSections(stages) : MOCK_LIBRARY_SECTIONS),
@@ -224,10 +234,84 @@ export function LibraryPanel() {
             ))}
           </div>
 
-          {/* New pipeline button */}
-          <div style={{ padding: '8px 12px', borderTop: '0.5px solid var(--border-subtle)' }}>
+          {/* Pipeline footer: switcher + new */}
+          <div style={{ padding: '8px 12px', borderTop: '0.5px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 4 }}>
+            {/* Active pipeline selector */}
+            {pipelines.length > 0 && (
+              <div style={{ position: 'relative' }}>
+                <button
+                  aria-label="switch pipeline"
+                  onClick={() => setShowPipelineList(p => !p)}
+                  style={{
+                    width: '100%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 4,
+                    padding: '5px 8px',
+                    borderRadius: 4,
+                    border: '0.5px solid var(--border-subtle)',
+                    background: 'rgba(255,255,255,0.03)',
+                    color: 'var(--text-secondary)',
+                    fontSize: 11,
+                    cursor: 'pointer',
+                    fontFamily: 'JetBrains Mono, monospace',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, textAlign: 'left' }}>
+                    {pipelineName || 'no pipeline'}
+                  </span>
+                  <ChevronDown size={9} style={{ flexShrink: 0, color: 'var(--text-tertiary)' }} />
+                </button>
+                {showPipelineList && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      bottom: '100%',
+                      left: 0,
+                      right: 0,
+                      background: 'var(--surface-overlay, #1a1d23)',
+                      border: '0.5px solid var(--border-default)',
+                      borderRadius: 4,
+                      marginBottom: 2,
+                      maxHeight: 180,
+                      overflowY: 'auto',
+                      zIndex: 50,
+                    }}
+                    data-testid="pipeline-list"
+                  >
+                    {pipelines.map(p => (
+                      <button
+                        key={p.id}
+                        data-testid={`pipeline-item-${p.id}`}
+                        onClick={() => { void loadPipeline(p.id); setShowPipelineList(false) }}
+                        style={{
+                          width: '100%',
+                          textAlign: 'left',
+                          padding: '6px 10px',
+                          background: p.id === pipelineId ? 'rgba(255,255,255,0.06)' : 'transparent',
+                          border: 'none',
+                          borderBottom: '0.5px solid rgba(255,255,255,0.04)',
+                          color: p.id === pipelineId ? 'var(--text-primary)' : 'var(--text-secondary)',
+                          fontSize: 11,
+                          fontFamily: 'JetBrains Mono, monospace',
+                          cursor: 'pointer',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {p.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
             <button
               aria-label="create new pipeline"
+              onClick={() => { void createNewPipeline() }}
               style={{
                 width: '100%',
                 display: 'flex',

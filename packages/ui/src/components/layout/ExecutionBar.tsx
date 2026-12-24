@@ -7,6 +7,7 @@ export function ExecutionBar() {
   const logRef = useRef<HTMLDivElement>(null)
   const [elapsed, setElapsed] = useState(0)
   const startRef = useRef<number | null>(null)
+  const [initialInput, setInitialInput] = useState('')
 
   useEffect(() => {
     if (isRunning) {
@@ -56,7 +57,7 @@ export function ExecutionBar() {
     >
       {/* Run / Stop button */}
       <button
-        onClick={isRunning ? stopPipeline : runPipeline}
+        onClick={isRunning ? stopPipeline : () => runPipeline(initialInput || undefined)}
         data-testid={isRunning ? 'stop-button' : 'run-button'}
         aria-label={isRunning ? 'stop pipeline' : 'run pipeline'}
         style={{
@@ -116,6 +117,28 @@ export function ExecutionBar() {
         <GitBranch size={11} strokeWidth={2} />
         Branch
       </button>
+
+      {/* Initial input */}
+      <input
+        type="text"
+        value={initialInput}
+        onChange={e => setInitialInput(e.target.value)}
+        placeholder="input…"
+        disabled={isRunning}
+        aria-label="pipeline initial input"
+        style={{
+          width: 120,
+          flexShrink: 0,
+          padding: '4px 8px',
+          borderRadius: 4,
+          border: '0.5px solid rgba(255,255,255,0.1)',
+          background: 'rgba(255,255,255,0.04)',
+          color: 'var(--text-secondary)',
+          fontFamily: 'JetBrains Mono, monospace',
+          fontSize: 11,
+          outline: 'none',
+        }}
+      />
 
       <div style={{ width: 0.5, height: 16, background: 'rgba(255,255,255,0.08)', flexShrink: 0 }} />
 

@@ -1,13 +1,15 @@
 import {
-  createContext, useContext, useState, useCallback, useRef, type ReactNode,
+  createContext, useContext, useState, useCallback, useRef, useEffect, type ReactNode,
 } from 'react'
 import { useNodesState, useEdgesState, type Node, type Edge } from '@xyflow/react'
-import type { TurtleNodeData, NodeState, RunLog, PipelineLevel } from '../types/pipeline'
+import type { TurtleNodeData, StageData, NodeState, RunLog, PipelineLevel } from '../types/pipeline'
 import type { PipelineEvent } from '../types/events'
-import { MOCK_NODES, MOCK_EDGES, MOCK_PIPELINE_NAME, MOCK_PIPELINE_VERSION } from '../mock/pipeline'
 import { mockRun } from '../mock/runner'
 import { useCompute } from './ComputeContext'
 import { startRun, useRunEvents } from '../api/runs'
+import { createPipeline, patchPipeline, getPipeline } from '../api/pipelines'
+
+const PIPELINE_STORAGE_KEY = 'turtle_active_pipeline'
 
 interface PipelineContextValue {
   nodes: Node<TurtleNodeData>[]
@@ -27,6 +29,7 @@ interface PipelineContextValue {
   logs: RunLog[]
   queueDepth: number
 
+  pipelineId: string | null
   pipelineName: string
   pipelineVersion: string
   navigationStack: PipelineLevel[]
@@ -34,43 +37,21 @@ interface PipelineContextValue {
   selectedNodeId: string | null
   setSelectedNodeId: (id: string | null) => void
 
-  runPipeline: () => void
+  createNewPipeline: (name?: string) => Promise<void>
+  loadPipeline: (id: string) => Promise<void>
+  runPipeline: (initialInput?: string) => void
   stopPipeline: () => void
   resetRun: () => void
 }
 
 const PipelineContext = createContext<PipelineContextValue | null>(null)
 
-/** Kahn's algorithm topo sort over canvas nodes+edges → ordered fn_names */
-function topoSort(nodes: Node<TurtleNodeData>[], edges: Edge[]): string[] {
-  const adj = new Map<string, string[]>()
-  const inDeg = new Map<string, number>()
-  for (const n of nodes) { adj.set(n.id, []); inDeg.set(n.id, 0) }
-  for (const e of edges) {
-    adj.get(e.source)?.push(e.target)
-    inDeg.set(e.target, (inDeg.get(e.target) ?? 0) + 1)
-  }
-  const queue = nodes.filter(n => (inDeg.get(n.id) ?? 0) === 0).map(n => n.id)
-  const order: string[] = []
-  while (queue.length) {
-    const id = queue.shift()!
-    order.push(id)
-    for (const next of (adj.get(id) ?? [])) {
-      const d = (inDeg.get(next) ?? 0) - 1
-      inDeg.set(next, d)
-      if (d === 0) queue.push(next)
-    }
-  }
-  return order
-    .map(id => nodes.find(n => n.id === id))
-    .filter((n): n is Node<TurtleNodeData> => n != null && n.data.kind === 'stage')
-    .map(n => (n.data as { fnName: string }).fnName)
-    .filter(Boolean)
-}
-
 export function PipelineProvider({ children }: { children: ReactNode }) {
-  const [nodes, setNodes, onNodesChange] = useNodesState<Node<TurtleNodeData>>(MOCK_NODES)
-  const [edges, setEdges, onEdgesChange] = useEdgesState(MOCK_EDGES)
+  const [nodes, setNodes, onNodesChange] = useNodesState<Node<TurtleNodeData>>([])
+  const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
+
+  const [pipelineId, setPipelineId] = useState<string | null>(null)
+  const [pipelineName, setPipelineName] = useState('')
 
   const [nodeStates, setNodeStates] = useState<Record<string, NodeState>>({})
   const [nodeElapsed, setNodeElapsed] = useState<Record<string, number>>({})
@@ -87,6 +68,11 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
   const abortRef = useRef<AbortController | null>(null)
   const timerRefs = useRef<Map<string, ReturnType<typeof setInterval>>>(new Map())
   const { updateVram, setActiveJob } = useCompute()
+  // Suppresses auto-save during programmatic canvas loads
+  const skipSaveRef = useRef(false)
+  // Keep a ref to current nodes so event handlers can map fn_name → canvas node id
+  const nodesRef = useRef(nodes)
+  useEffect(() => { nodesRef.current = nodes }, [nodes])
 
   const addLog = useCallback((text: string, level: RunLog['level']) => {
     setLogs(prev => [...prev.slice(-199), { text, level, ts: Date.now() }])
@@ -179,10 +165,16 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
   const handleRunEvent = useCallback(
     (raw: Record<string, unknown>) => {
       const type = raw['event_type'] as string | undefined
-      const stageId = (raw['stage_id'] as string | null) ?? ''
+      const stageFnName = (raw['stage_id'] as string | null) ?? ''
       const runId = (raw['run_id'] as string) ?? ''
 
       if (!type) return
+
+      // Server emits stage_id = fn_name; map to canvas node id via nodesRef
+      const stageId = nodesRef.current.find(n => {
+        const d = n.data as TurtleNodeData
+        return d.kind === 'stage' && (d as StageData).fnName === stageFnName
+      })?.id ?? stageFnName
 
       let event: PipelineEvent | null = null
       if (type === 'pipeline_started') {
@@ -242,7 +234,88 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
 
   useRunEvents(activeRunId, handleRunEvent as Parameters<typeof useRunEvents>[1])
 
-  const runPipeline = useCallback(async () => {
+  // Auto-save: PATCH pipeline whenever canvas nodes/edges change
+  useEffect(() => {
+    if (skipSaveRef.current || !pipelineId) return
+    const id = pipelineId
+    const timer = setTimeout(async () => {
+      const graphJson = JSON.stringify({ nodes, edges })
+      await patchPipeline(id, { graph_json: graphJson }).catch((err: unknown) => {
+        console.warn('[turtle] Pipeline auto-save failed:', err)
+      })
+    }, 400)
+    return () => clearTimeout(timer)
+  }, [nodes, edges, pipelineId])
+
+  // On mount: restore last active pipeline from localStorage
+  useEffect(() => {
+    const savedId = localStorage.getItem(PIPELINE_STORAGE_KEY)
+    if (!savedId) return
+    skipSaveRef.current = true
+    getPipeline(savedId)
+      .then(record => {
+        try {
+          const graph = JSON.parse(record.graph_json) as { nodes?: unknown[]; edges?: unknown[] }
+          setPipelineId(record.id)
+          setPipelineName(record.name)
+          if (Array.isArray(graph.nodes)) setNodes(graph.nodes as Node<TurtleNodeData>[])
+          if (Array.isArray(graph.edges)) setEdges(graph.edges as Edge[])
+        } catch {
+          // corrupted graph_json — start clean
+          setPipelineId(record.id)
+          setPipelineName(record.name)
+        }
+      })
+      .catch(() => {
+        // Server unavailable or pipeline deleted — clear stale id
+        localStorage.removeItem(PIPELINE_STORAGE_KEY)
+      })
+      .finally(() => {
+        setTimeout(() => { skipSaveRef.current = false }, 100)
+      })
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []) // intentionally runs once on mount
+
+  const createNewPipeline = useCallback(async (name?: string) => {
+    const pName = name ?? `pipeline_${Date.now().toString(36)}`
+    try {
+      const record = await createPipeline({ name: pName })
+      skipSaveRef.current = true
+      setPipelineId(record.id)
+      setPipelineName(record.name)
+      setNodes([])
+      setEdges([])
+      localStorage.setItem(PIPELINE_STORAGE_KEY, record.id)
+      setTimeout(() => { skipSaveRef.current = false }, 100)
+      addLog(`Created "${record.name}"`, 'info')
+    } catch (err) {
+      addLog(`Failed to create pipeline: ${String(err)}`, 'error')
+    }
+  }, [setNodes, setEdges, addLog])
+
+  const loadPipeline = useCallback(async (id: string) => {
+    try {
+      const record = await getPipeline(id)
+      skipSaveRef.current = true
+      setPipelineId(record.id)
+      setPipelineName(record.name)
+      try {
+        const graph = JSON.parse(record.graph_json) as { nodes?: unknown[]; edges?: unknown[] }
+        if (Array.isArray(graph.nodes)) setNodes(graph.nodes as Node<TurtleNodeData>[])
+        if (Array.isArray(graph.edges)) setEdges(graph.edges as Edge[])
+      } catch {
+        setNodes([])
+        setEdges([])
+      }
+      localStorage.setItem(PIPELINE_STORAGE_KEY, record.id)
+      setTimeout(() => { skipSaveRef.current = false }, 100)
+      addLog(`Loaded "${record.name}"`, 'info')
+    } catch (err) {
+      addLog(`Failed to load pipeline: ${String(err)}`, 'error')
+    }
+  }, [setNodes, setEdges, addLog])
+
+  const runPipeline = useCallback(async (initialInput?: string) => {
     if (isRunning) return
 
     setIsRunning(true)
@@ -253,17 +326,21 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
     setRunningEdges(new Set())
     setLogs([])
 
-    const orderedStages = topoSort(nodes, edges)
-
-    // Try real server
-    try {
-      const run = await startRun({ stages: orderedStages })
-      setActiveRunId(run.id)
-      addLog(`Run ${run.id.slice(0, 8)} started — ${orderedStages.length} stage(s)`, 'info')
-      return
-    } catch (err) {
-      addLog(`Server unavailable (${String(err)}), using mock runner`, 'warn')
-      setActiveRunId(null)
+    if (pipelineId) {
+      try {
+        const run = await startRun({
+          pipeline_id: pipelineId,
+          ...(initialInput !== undefined && initialInput !== '' ? { initial_input: initialInput } : {}),
+        })
+        setActiveRunId(run.id)
+        addLog(`Run ${run.id.slice(0, 8)} started`, 'info')
+        return
+      } catch (err) {
+        addLog(`Server unavailable (${String(err)}), using mock runner`, 'warn')
+        setActiveRunId(null)
+      }
+    } else {
+      addLog('No pipeline — using mock runner', 'warn')
     }
 
     // Fallback: mock run
@@ -271,7 +348,7 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
     for await (const event of mockRun(nodes, abortRef.current.signal)) {
       applyEvent(event)
     }
-  }, [isRunning, nodes, edges, applyEvent, addLog])
+  }, [isRunning, nodes, pipelineId, applyEvent, addLog])
 
   const stopPipeline = useCallback(() => {
     abortRef.current?.abort()
@@ -297,10 +374,12 @@ export function PipelineProvider({ children }: { children: ReactNode }) {
       nodes, edges, setNodes, setEdges, onNodesChange, onEdgesChange,
       nodeStates, nodeElapsed, nodeDurations, nodeErrors, runningEdges,
       isRunning, logs, queueDepth,
-      pipelineName: MOCK_PIPELINE_NAME,
-      pipelineVersion: MOCK_PIPELINE_VERSION,
+      pipelineId,
+      pipelineName,
+      pipelineVersion: '1.0',
       navigationStack,
       selectedNodeId, setSelectedNodeId,
+      createNewPipeline, loadPipeline,
       runPipeline, stopPipeline, resetRun,
     }}>
       {children}

@@ -87,3 +87,13 @@ def double(n: str) -> str:
 @cpu(retry=1, timeout_s=10)
 def negate(n: str) -> str:
     return str(-int(n))
+
+
+# ── Fan-in helpers ─────────────────────────────────────────────────────────────
+
+@cpu(retry=1, timeout_s=10)
+def join_with_pipe(inputs: list) -> str:
+    """Join a list of values with ' | '. Used as the fan-in target after pipeline.merge()."""
+    if isinstance(inputs, list):
+        return " | ".join(str(x) for x in inputs)
+    return str(inputs)

@@ -4,10 +4,12 @@ Runs API: start pipeline runs and stream events via SSE.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -15,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import AsyncSessionLocal, get_db
-from ..discovery import registry
+from ..decorators import Context, pipeline as _pipeline_obj
 from ..executor import PipelineExecutor
 from ..models import Pipeline, Run, RunEvent
 from ..schemas import RunCreate, RunEventSchema, RunResponse
@@ -30,30 +32,61 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _load_pipeline_dag(fn_name: str, file_path: str) -> Context:
+    """Execute pipeline.py with all registered stage refs injected as globals.
+
+    The pipeline function is called with an empty Context() to build the DAG at
+    load time — no real data is processed. Returns the resulting Context (DAG).
+    """
+    from ..discovery import callables
+
+    source = Path(file_path).read_text()
+
+    # Inject all registered stages as bare names + pipeline utility object
+    exec_globals: dict = dict(callables)
+    exec_globals["pipeline"] = _pipeline_obj
+    exec_globals["__builtins__"] = __builtins__
+
+    exec(compile(source, file_path, "exec"), exec_globals)
+
+    fn = exec_globals.get(fn_name)
+    if fn is None or not getattr(fn, "_is_pipeline", False):
+        return Context()
+
+    # Support both `def flow():` (no data param) and `def flow(data):` styles
+    params = list(inspect.signature(fn).parameters.values())
+    result = fn(Context()) if params else fn()
+    if isinstance(result, Context):
+        return result
+    # Single stage returned directly (no >> operator used)
+    from ..decorators import _StageRef
+    if isinstance(result, _StageRef):
+        return Context([result])
+    return Context()
+
+
 @router.post("", response_model=RunResponse, status_code=201)
 async def start_run(
     body: RunCreate,
     db: AsyncSession = Depends(get_db),
 ) -> Run:
-    # Validate pipeline if provided
-    if body.pipeline_id is not None:
-        pipeline = await db.get(Pipeline, body.pipeline_id)
-        if pipeline is None:
-            raise HTTPException(status_code=404, detail="Pipeline not found")
+    if body.pipeline_id is None:
+        raise HTTPException(status_code=422, detail="pipeline_id is required")
 
-    # Resolve stage order: prefer explicit list from request, else full registry A-Z
-    if body.stages:
-        stage_metas = []
-        for fn_name in body.stages:
-            meta = registry.get(fn_name)
-            if meta is not None:
-                stage_metas.append(meta)
-            # unknown stage names are silently skipped (dropped nodes)
-    else:
-        stage_metas = sorted(registry.values(), key=lambda m: m.fn_name)
+    pipeline = await db.get(Pipeline, body.pipeline_id)
+    if pipeline is None:
+        raise HTTPException(status_code=404, detail="Pipeline not found")
 
-    if not stage_metas:
-        raise HTTPException(status_code=422, detail="No valid stages to run")
+    py_path = Path(pipeline.file_path)
+    if not py_path.exists():
+        raise HTTPException(
+            status_code=422,
+            detail=f"Pipeline file not found: {pipeline.file_path}",
+        )
+
+    ctx = _load_pipeline_dag(pipeline.name, pipeline.file_path)
+    if not ctx.nodes:
+        raise HTTPException(status_code=422, detail="Pipeline defines no stages")
 
     run_id = str(uuid.uuid4())
     now = _now()
@@ -68,20 +101,17 @@ async def start_run(
     await db.commit()
     await db.refresh(run)
 
-    # Create queue for SSE streaming
     queue: asyncio.Queue = asyncio.Queue()  # type: ignore[type-arg]
     _run_queues[run_id] = queue
 
-    # Parse initial input (JSON string → Python value)
     import json as _json
     initial_input = None
     if body.initial_input is not None:
         try:
             initial_input = _json.loads(body.initial_input)
         except Exception:
-            initial_input = body.initial_input  # treat as raw string
+            initial_input = body.initial_input
 
-    # Launch executor as background task
     async def _run_executor() -> None:
         async with AsyncSessionLocal() as bg_db:
             executor = PipelineExecutor()
@@ -89,17 +119,19 @@ async def start_run(
                 await executor.run(
                     pipeline_id=body.pipeline_id,
                     run_id=run_id,
-                    stages=stage_metas,
+                    ctx=ctx,
                     event_queue=queue,
                     db=bg_db,
                     initial_input=initial_input,
                 )
             except Exception as exc:
-                await queue.put({"event_type": "pipeline_failed", "run_id": run_id, "error": str(exc), "ts": _now().isoformat()})
+                await queue.put({
+                    "event_type": "pipeline_failed",
+                    "run_id": run_id,
+                    "error": str(exc),
+                    "ts": _now().isoformat(),
+                })
                 await queue.put(None)
-            finally:
-                # Keep queue alive briefly then clean up
-                pass
 
     asyncio.create_task(_run_executor())
 
@@ -131,26 +163,21 @@ async def stream_run_events(
         queue = _run_queues.get(run_id)
 
         if queue is not None:
-            # Live streaming via queue
             while True:
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=30.0)
                 except asyncio.TimeoutError:
-                    # Send keepalive comment
                     yield ": keepalive\n\n"
                     continue
 
                 if event is None:
-                    # Executor finished
                     break
 
                 yield f"data: {json.dumps(event)}\n\n"
 
-                # Check if terminal event (use event_type key, consistent with executor)
                 if event.get("event_type") in ("pipeline_completed", "pipeline_failed"):
                     break
         else:
-            # Replay from DB (run already finished)
             async with AsyncSessionLocal() as replay_db:
                 result = await replay_db.execute(
                     select(RunEvent)
@@ -161,16 +188,15 @@ async def stream_run_events(
                 for evt in events:
                     payload = json.loads(evt.payload)
                     data = {
-                        "event_type": evt.event_type,  # consistent key name
+                        "event_type": evt.event_type,
                         "run_id": run_id,
                         "stage_id": evt.stage_id,
                         "ts": evt.ts.isoformat(),
                         **payload,
                     }
                     yield f"data: {json.dumps(data)}\n\n"
-                    await asyncio.sleep(0)  # yield control
+                    await asyncio.sleep(0)
 
-        # Clean up queue
         if run_id in _run_queues:
             del _run_queues[run_id]
 

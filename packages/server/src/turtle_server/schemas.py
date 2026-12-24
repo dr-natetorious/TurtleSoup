@@ -23,7 +23,7 @@ class StageSchema(BaseModel):
 
 class PipelineCreate(BaseModel):
     name: str
-    file_path: str
+    file_path: str | None = None  # auto-generated when omitted
     graph_json: str = "{}"
 
 
@@ -45,7 +45,6 @@ class PipelinePatch(BaseModel):
 
 class RunCreate(BaseModel):
     pipeline_id: str | None = None
-    stages: list[str] = []          # ordered stage fn_names (canvas topo sort)
     initial_input: str | None = None  # JSON-encoded first-stage input
 
 

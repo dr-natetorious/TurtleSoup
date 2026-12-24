@@ -30,8 +30,37 @@ def _type_name(annotation: Any) -> str:
         return annotation
     if hasattr(annotation, "__name__"):
         return annotation.__name__
-    # Handle things like typing generics — fall back to repr
     return repr(annotation)
+
+
+@dataclass
+class MergeNode:
+    """Fan-in: collect outputs from parallel branch contexts into a list."""
+    branches: list  # list[Context]
+
+
+class Context:
+    """Immutable DAG builder. >> appends stages; pipeline.merge() for fan-in."""
+
+    def __init__(self, nodes: list | None = None) -> None:
+        self._nodes: list = list(nodes or [])
+
+    def append(self, stage: _StageRef) -> Context:
+        """Official API: add a stage to this context. Returns new Context."""
+        return Context(self._nodes + [stage])
+
+    def __rshift__(self, other: _StageRef) -> Context:
+        """Syntactic sugar for append(). Delegates to the official API."""
+        if isinstance(other, _StageRef):
+            return self.append(other)
+        return NotImplemented
+
+    @property
+    def nodes(self) -> list:
+        return list(self._nodes)
+
+    def __repr__(self) -> str:
+        return f"Context({self._nodes!r})"
 
 
 class _StageRef:
@@ -45,26 +74,11 @@ class _StageRef:
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         return self._fn(*args, **kwargs)
 
-    def __rshift__(self, other: "_StageRef | _Chain") -> "_Chain":
-        if isinstance(other, _Chain):
-            return _Chain([self] + other.stages)
+    def __rshift__(self, other: _StageRef) -> Context:
+        """stage_a >> stage_b → Context([stage_a, stage_b])."""
         if isinstance(other, _StageRef):
-            return _Chain([self, other])
-        raise TypeError(f"unsupported operand type for >>: {type(other)}")
-
-
-class _Chain:
-    """Accumulates a sequence of _StageRef objects via >>."""
-
-    def __init__(self, stages: list[_StageRef]) -> None:
-        self.stages = stages
-
-    def __rshift__(self, other: "_StageRef | _Chain") -> "_Chain":
-        if isinstance(other, _StageRef):
-            return _Chain(self.stages + [other])
-        if isinstance(other, _Chain):
-            return _Chain(self.stages + other.stages)
-        raise TypeError(f"unsupported operand type for >>: {type(other)}")
+            return Context([self, other])
+        return NotImplemented
 
 
 def _make_decorator(
@@ -91,7 +105,7 @@ def _make_decorator(
             fn_name=fn.__name__,
         )
         ref = _StageRef(fn, meta)
-        ref._stage_meta = meta  # also set directly for attribute access
+        ref._stage_meta = meta
         return ref
 
     return decorator
@@ -128,10 +142,30 @@ def approve(reviewers: list[str] | None = None, timeout_s: int = 86400) -> Calla
     return _make_decorator("approve", target, 0, timeout_s)
 
 
-def pipeline(fn: Callable) -> Callable:
-    """Mark a function as a pipeline entry point."""
-    fn._is_pipeline = True  # type: ignore[attr-defined]
-    return fn
+class _Pipeline:
+    """@pipeline decorator and DAG utility methods. Import as `pipeline`."""
+
+    def __call__(self, fn: Callable) -> Callable:
+        """Mark a function as a pipeline entry point."""
+        fn._is_pipeline = True  # type: ignore[attr-defined]
+        return fn
+
+    def merge(self, branches: list) -> Context:
+        """Fan-in: collect outputs of parallel branches as a list, then continue."""
+        return Context([MergeNode(list(branches))])
+
+    def stage(self, fn: "_StageRef", *, retry: int | None = None, timeout_s: int | None = None) -> "_StageRef":
+        """Return fn with overridden retry/timeout metadata (per-node inspector params)."""
+        import copy as _copy
+        meta = _copy.copy(fn._stage_meta)
+        if retry is not None:
+            meta.retry = retry
+        if timeout_s is not None:
+            meta.timeout_s = timeout_s
+        return _StageRef(fn._fn, meta)
+
+
+pipeline = _Pipeline()
 
 
 def pipeline_ref(name: str, version: str = "latest") -> Callable:

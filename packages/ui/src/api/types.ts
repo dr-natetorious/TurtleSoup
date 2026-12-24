@@ -27,8 +27,7 @@ export interface RunRecord {
 }
 
 export interface RunCreatePayload {
-  pipeline_id?: string
-  stages: string[]          // ordered fn_names from canvas topo sort
+  pipeline_id: string
   initial_input?: string    // JSON-encoded first-stage input
 }
 

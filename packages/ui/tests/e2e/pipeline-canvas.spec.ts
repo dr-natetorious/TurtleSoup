@@ -9,9 +9,8 @@ test.describe('Layout', () => {
     await page.waitForSelector('[data-testid="pipeline-canvas"]', { timeout: 10000 })
   })
 
-  test('header bar is visible with pipeline name', async ({ page }) => {
+  test('header bar is visible', async ({ page }) => {
     await expect(page.getByTestId('header-bar')).toBeVisible()
-    await expect(page.getByTestId('header-bar')).toContainText('firetruck_asset')
   })
 
   test('library panel is visible', async ({ page }) => {
@@ -34,16 +33,28 @@ test.describe('Canvas', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/')
     await page.waitForSelector('[data-testid="pipeline-canvas"]', { timeout: 10000 })
-    // wait for React Flow to finish mounting nodes
     await page.waitForTimeout(800)
   })
 
-  test('initial firetruck pipeline nodes are rendered', async ({ page }) => {
+  test('canvas starts empty when no pipeline is loaded', async ({ page }) => {
+    // Clear any persisted pipeline so the canvas is empty
+    await page.evaluate(() => localStorage.removeItem('turtle_active_pipeline'))
+    await page.reload()
+    await page.waitForSelector('[data-testid="pipeline-canvas"]', { timeout: 10000 })
+    await page.waitForTimeout(800)
     const nodes = page.locator('.react-flow__node')
-    await expect(nodes).toHaveCount(5)
+    await expect(nodes).toHaveCount(0)
   })
 
   test('clicking a node selects it and opens inspector', async ({ page }) => {
+    // Drag a stage onto the canvas first
+    const canvas = page.getByTestId('pipeline-canvas')
+    const box = await canvas.boundingBox()
+    if (!box) throw new Error('canvas not found')
+    const stageItem = page.getByTestId('stage-item-blender_export')
+    await stageItem.dragTo(canvas, { targetPosition: { x: box.width * 0.5, y: box.height * 0.5 } })
+    await page.waitForTimeout(300)
+
     const firstNode = page.locator('.react-flow__node').first()
     await firstNode.click()
     const inspector = page.getByTestId('inspector-panel')
@@ -51,29 +62,32 @@ test.describe('Canvas', () => {
   })
 
   test('clicking canvas background deselects node', async ({ page }) => {
+    // Drag a stage, click it, then click background
+    const canvas = page.getByTestId('pipeline-canvas')
+    const box = await canvas.boundingBox()
+    if (!box) throw new Error('canvas not found')
+    await page.getByTestId('stage-item-blender_export').dragTo(canvas, {
+      targetPosition: { x: box.width * 0.5, y: box.height * 0.5 },
+    })
+    await page.waitForTimeout(300)
     const firstNode = page.locator('.react-flow__node').first()
     await firstNode.click()
-    // click an empty area of the canvas
     await page.locator('[data-testid="pipeline-canvas"]').click({ position: { x: 50, y: 50 } })
-    // inspector should still be visible but without a selected node label
     const inspector = page.getByTestId('inspector-panel')
     await expect(inspector).toBeVisible()
-  })
-
-  test('edges connect the pipeline nodes', async ({ page }) => {
-    const edges = page.locator('.react-flow__edge')
-    await expect(edges).toHaveCount(4)
   })
 })
 
 test.describe('Library panel', () => {
   test.beforeEach(async ({ page }) => {
+    // Force mock library by returning empty stages from server
+    await page.route('**/api/stages', route => route.fulfill({ status: 200, json: [] }))
     await page.goto('/')
     await page.waitForSelector('[data-testid="library-panel"]', { timeout: 10000 })
     await page.waitForTimeout(400)
   })
 
-  test('UE5 Pipeline section is open by default', async ({ page }) => {
+  test('UE5 Pipeline section is open by default (mock library)', async ({ page }) => {
     await expect(page.getByTestId('stage-item-blender_export')).toBeVisible()
   })
 
@@ -81,7 +95,6 @@ test.describe('Library panel', () => {
     const searchInput = page.getByLabel('search library')
     await searchInput.fill('blender')
     await expect(page.getByTestId('stage-item-blender_export')).toBeVisible()
-    // ue_import should be hidden — it's in same section but doesn't match
     await expect(page.getByTestId('stage-item-ue_import')).not.toBeVisible()
   })
 
@@ -94,7 +107,6 @@ test.describe('Library panel', () => {
   })
 
   test('collapsed section hides items', async ({ page }) => {
-    // UE5 Pipeline is open by default — click header to close
     await page.getByRole('button', { name: /UE5 Pipeline/i }).click()
     await expect(page.getByTestId('stage-item-blender_export')).not.toBeVisible()
   })
@@ -103,6 +115,10 @@ test.describe('Library panel', () => {
     await page.getByRole('button', { name: /UE5 Pipeline/i }).click()
     await page.getByRole('button', { name: /UE5 Pipeline/i }).click()
     await expect(page.getByTestId('stage-item-blender_export')).toBeVisible()
+  })
+
+  test('new pipeline button is present', async ({ page }) => {
+    await expect(page.getByLabel('create new pipeline')).toBeVisible()
   })
 })
 
@@ -141,9 +157,25 @@ test.describe('Drag and drop', () => {
     })
     await page.waitForTimeout(400)
 
-    // dropped node should be selected — inspector should show its fn name
     const inspector = page.getByTestId('inspector-panel')
     await expect(inspector).toContainText('ue_import')
+  })
+
+  test('dragging two stages creates two nodes', async ({ page }) => {
+    const canvas = page.getByTestId('pipeline-canvas')
+    const box = await canvas.boundingBox()
+    if (!box) throw new Error('canvas not found')
+
+    await page.getByTestId('stage-item-blender_export').dragTo(canvas, {
+      targetPosition: { x: box.width * 0.3, y: box.height * 0.5 },
+    })
+    await page.waitForTimeout(200)
+    await page.getByTestId('stage-item-ue_import').dragTo(canvas, {
+      targetPosition: { x: box.width * 0.6, y: box.height * 0.5 },
+    })
+    await page.waitForTimeout(200)
+
+    await expect(page.locator('.react-flow__node')).toHaveCount(2)
   })
 })
 
@@ -152,6 +184,16 @@ test.describe('Execution (mock)', () => {
     await page.goto('/')
     await page.waitForSelector('[data-testid="pipeline-canvas"]', { timeout: 10000 })
     await page.waitForTimeout(800)
+    // Drag a stage so there's something to execute in mock mode
+    const stageItem = page.getByTestId('stage-item-blender_export')
+    const canvas = page.getByTestId('pipeline-canvas')
+    const box = await canvas.boundingBox()
+    if (box) {
+      await stageItem.dragTo(canvas, {
+        targetPosition: { x: box.width * 0.5, y: box.height * 0.5 },
+      })
+      await page.waitForTimeout(300)
+    }
   })
 
   test('run button is visible in execution bar', async ({ page }) => {
@@ -165,26 +207,23 @@ test.describe('Execution (mock)', () => {
 
   test('node transitions to running state after run starts', async ({ page }) => {
     await page.getByTestId('run-button').click()
-    // first node should go running within 2s
-    const firstNode = page.locator('.react-flow__node').first()
+    const firstNode = page.locator('.turtle-node').first()
     await expect(firstNode).toHaveClass(/node-running|node-completed/, { timeout: 5000 })
   })
 
   test('all nodes complete after mock run finishes', async ({ page }) => {
     await page.getByTestId('run-button').click()
-    // mock run takes ~20s total — wait up to 35s
-    const nodes = page.locator('.react-flow__node')
+    const nodes = page.locator('.turtle-node')
     const count = await nodes.count()
     for (let i = 0; i < count; i++) {
-      await expect(nodes.nth(i)).toHaveClass(/node-completed/, { timeout: 35000 })
+      await expect(nodes.nth(i)).toHaveClass(/node-completed/, { timeout: 15000 })
     }
   })
 
   test('stop button halts execution', async ({ page }) => {
     await page.getByTestId('run-button').click()
-    await page.waitForTimeout(1000)
+    await expect(page.getByTestId('stop-button')).toBeVisible({ timeout: 3000 })
     await page.getByTestId('stop-button').click()
-    // after stopping, run button should reappear
     await expect(page.getByTestId('run-button')).toBeVisible({ timeout: 3000 })
   })
 })

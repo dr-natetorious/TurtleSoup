@@ -44,7 +44,10 @@ load_plugins(_plugins_dir)
 
 @pytest_asyncio.fixture(autouse=True)
 async def setup_db():
-    """Create tables before each test, drop after."""
+    """Create tables before each test, drop after. Re-loads plugins to guard against
+    unit tests (e.g. test_discovery) that call load_plugins() with a temp dir and
+    clear the global callables registry."""
+    load_plugins(_plugins_dir)
     async with _test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield
