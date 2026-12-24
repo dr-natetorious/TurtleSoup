@@ -20,7 +20,6 @@ class _UpdateDecoratorParam(cst.CSTTransformer):
         self._fn_name = fn_name
         self._param = param
         self._value = value
-        self._in_target_fn = False
 
     def _make_value(self) -> cst.BaseExpression:
         v = self._value
@@ -34,22 +33,25 @@ class _UpdateDecoratorParam(cst.CSTTransformer):
             return cst.Name("None")
         return cst.SimpleString(repr(str(v)))
 
-    def visit_FunctionDef(self, node: cst.FunctionDef) -> bool:
-        self._in_target_fn = node.name.value == self._fn_name
-        return True
-
     def leave_FunctionDef(
         self, original_node: cst.FunctionDef, updated_node: cst.FunctionDef
     ) -> cst.FunctionDef:
-        self._in_target_fn = False
-        return updated_node
+        if updated_node.name.value != self._fn_name:
+            return updated_node
+        # Only the decorators: calls in the body may use the same keyword
+        decorators = [d.visit(_SetKwarg(self._param, self._make_value())) for d in updated_node.decorators]
+        return updated_node.with_changes(decorators=decorators)
+
+
+class _SetKwarg(cst.CSTTransformer):
+    def __init__(self, param: str, value: cst.BaseExpression) -> None:
+        self._param = param
+        self._value = value
 
     def leave_Arg(self, original_node: cst.Arg, updated_node: cst.Arg) -> cst.Arg:
-        if not self._in_target_fn:
-            return updated_node
         kw = updated_node.keyword
         if kw is not None and kw.value == self._param:
-            return updated_node.with_changes(value=self._make_value())
+            return updated_node.with_changes(value=self._value)
         return updated_node
 
 
@@ -164,24 +166,23 @@ class _UpdateChain(cst.CSTTransformer):
     def __init__(self, pipeline_fn: str, chain: list[str]) -> None:
         self._pipeline_fn = pipeline_fn
         self._chain = chain
-        self._in_target_fn = False
+        self._stack: list[str] = []  # enclosing function names
 
     def visit_FunctionDef(self, node: cst.FunctionDef) -> bool:
-        if node.name.value == self._pipeline_fn:
-            self._in_target_fn = True
+        self._stack.append(node.name.value)
         return True
 
     def leave_FunctionDef(
         self, original_node: cst.FunctionDef, updated_node: cst.FunctionDef
     ) -> cst.FunctionDef:
-        if original_node.name.value == self._pipeline_fn:
-            self._in_target_fn = False
+        self._stack.pop()
         return updated_node
 
     def leave_Return(
         self, original_node: cst.Return, updated_node: cst.Return
     ) -> cst.Return:
-        if not self._in_target_fn:
+        # Returns of nested stage functions are left alone
+        if not self._stack or self._stack[-1] != self._pipeline_fn:
             return updated_node
         new_value = _build_rshift_chain(self._chain)
         return updated_node.with_changes(value=new_value)
