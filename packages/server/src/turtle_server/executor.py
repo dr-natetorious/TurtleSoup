@@ -4,6 +4,7 @@ Pipeline executor: runs stages in order, chains outputs to inputs, streams event
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import time
 from datetime import datetime, timezone
@@ -112,31 +113,23 @@ class PipelineExecutor:
                         break
                     else:
                         # cpu / gpu — call the real function
-                        if current_value is not None:
-                            result = await asyncio.wait_for(
-                                asyncio.to_thread(fn, current_value),
-                                timeout=meta.timeout_s,
-                            )
-                        else:
-                            result = await asyncio.wait_for(
-                                asyncio.to_thread(fn),
-                                timeout=meta.timeout_s,
-                            )
+                        # Source stages take no input. Decide from the signature, so a
+                        # TypeError raised inside the stage is reported, not retried
+                        args = () if current_value is None else (current_value,)
+                        try:
+                            inspect.signature(fn).bind(*args)
+                        except TypeError:
+                            args = ()
+                        result = await asyncio.wait_for(
+                            asyncio.to_thread(fn, *args),
+                            timeout=meta.timeout_s,
+                        )
                         current_value = result
                         success = True
                         break
 
                 except asyncio.TimeoutError:
                     last_error = f"timed out after {meta.timeout_s}s"
-                except TypeError as exc:
-                    # Type mismatch between stages — try calling with no args
-                    try:
-                        result = await asyncio.to_thread(fn)
-                        current_value = result
-                        success = True
-                        break
-                    except Exception:
-                        last_error = str(exc)
                 except Exception as exc:
                     last_error = str(exc)
 
